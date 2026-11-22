@@ -323,8 +323,9 @@ class JobStore:
         return str(row[0]), json.loads(str(row[1]))
 
     def mark_running(self, job_id: str, owner: str, lease_s: float = 30.0) -> bool:
-        now = _now()
         with self._lock, closing(self._connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            now = _now()
             cursor = connection.execute(
                 """
                 UPDATE jobs
@@ -339,8 +340,9 @@ class JobStore:
             return cursor.rowcount == 1
 
     def heartbeat(self, job_id: str, owner: str, lease_s: float = 30.0) -> bool:
-        now = _now()
         with self._lock, closing(self._connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            now = _now()
             cursor = connection.execute(
                 """
                 UPDATE jobs
@@ -361,8 +363,9 @@ class JobStore:
         *,
         owner: str,
     ) -> bool:
-        now = _now()
         with self._lock, closing(self._connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            now = _now()
             cursor = connection.execute(
                 """
                 UPDATE jobs
@@ -399,8 +402,9 @@ class JobStore:
         owner: str,
     ) -> bool:
         token = commit_token or canonical_hash(results)
-        now = _now()
         with self._lock, closing(self._connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            now = _now()
             existing = connection.execute(
                 "SELECT status,result_commit_token FROM jobs WHERE job_id=?", (job_id,)
             ).fetchone()
@@ -445,8 +449,9 @@ class JobStore:
         *,
         owner: str,
     ) -> bool:
-        now = _now()
         with self._lock, closing(self._connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            now = _now()
             cursor = connection.execute(
                 """
                 UPDATE jobs
@@ -478,8 +483,9 @@ class JobStore:
         *,
         owner: str,
     ) -> bool:
-        now = _now()
         with self._lock, closing(self._connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            now = _now()
             cursor = connection.execute(
                 """
                 UPDATE jobs
@@ -509,9 +515,9 @@ class JobStore:
         retryable: bool,
         owner: str,
     ) -> str:
-        now = _now()
         with self._lock, closing(self._connect()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
+            now = _now()
             row = connection.execute(
                 """
                 SELECT attempt,max_attempts,cancel_requested,status,lease_owner,
