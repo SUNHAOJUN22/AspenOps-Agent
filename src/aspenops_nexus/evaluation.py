@@ -157,6 +157,8 @@ def evaluate(
             request.physical_identity()
         ):
             raise ValueError("Precompiled evaluation plan does not match request semantics")
+        if plan is not None and plan.registry_sha256 != registry.sha256:
+            raise ValueError("Precompiled evaluation plan does not match registry content")
         active_plan = plan or EvaluationPlanCompiler.compile(registry, request)
         diagnostics["state_trace"].append("plan_compiled")
         diagnostics["io"] = {

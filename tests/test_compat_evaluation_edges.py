@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -334,6 +335,7 @@ def failure_plan(eval_request: EvaluationRequest) -> EvaluationPlan:
             ),
         ),
         physical_identity=eval_request.physical_identity(),
+        registry_sha256="f" * 64,
         estimated_io=IOEstimate(0, 0, 4, 4, 0),
     )
 
@@ -346,6 +348,7 @@ def empty_plan(eval_request: EvaluationRequest) -> EvaluationPlan:
         constraints=(),
         balances=(),
         physical_identity=eval_request.physical_identity(),
+        registry_sha256="f" * 64,
         estimated_io=IOEstimate(0, 0, 0, 0, 0),
     )
 
@@ -367,7 +370,7 @@ def test_evaluation_combines_output_constraint_balance_and_engine_failures() -> 
     eval_request = request(warm_start=True)
     result = evaluate(
         backend,
-        object(),  # type: ignore[arg-type]
+        SimpleNamespace(sha256="f" * 64),  # type: ignore[arg-type]
         eval_request,
         worker_id=7,
         plan=failure_plan(eval_request),
@@ -405,7 +408,7 @@ def test_evaluation_reinitializes_and_accepts_empty_success_plan() -> None:
     eval_request = request()
     result = evaluate(
         backend,
-        object(),  # type: ignore[arg-type]
+        SimpleNamespace(sha256="f" * 64),  # type: ignore[arg-type]
         eval_request,
         plan=empty_plan(eval_request),
     )
@@ -425,7 +428,7 @@ def test_evaluation_surfaces_write_transaction_state(
     eval_request = request()
     result = evaluate(
         backend,
-        object(),  # type: ignore[arg-type]
+        SimpleNamespace(sha256="f" * 64),  # type: ignore[arg-type]
         eval_request,
         plan=empty_plan(eval_request),
     )
@@ -442,7 +445,7 @@ def test_evaluation_surfaces_generic_execution_error() -> None:
     eval_request = request()
     result = evaluate(
         backend,
-        object(),  # type: ignore[arg-type]
+        SimpleNamespace(sha256="f" * 64),  # type: ignore[arg-type]
         eval_request,
         plan=empty_plan(eval_request),
     )

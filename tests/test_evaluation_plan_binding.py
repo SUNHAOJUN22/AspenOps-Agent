@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
@@ -137,3 +138,79 @@ def test_matching_precompiled_plan_retains_results_and_metadata_independence(
     assert direct.violations == cached_plan.violations == []
     assert direct.diagnostics["constraints"] == cached_plan.diagnostics["constraints"]
     assert plan.physical_identity == original.physical_identity()
+
+
+@pytest.mark.parametrize(
+    "change", ["upper", "lower", "access", "backend", "unit", "paths", "removed-node"]
+)
+def test_precompiled_plan_rejects_changed_registry_before_backend_calls(
+    tmp_path: Path, change: str
+) -> None:
+    original = request()
+    registry = NodeRegistry(REGISTRY)
+    plan = EvaluationPlanCompiler.compile(registry, original)
+    data = json.loads(REGISTRY.read_text(encoding="utf-8"))
+    node = data["nodes"]["stream.input.temperature"]
+    if change == "removed-node":
+        del data["nodes"]["stream.input.temperature"]
+    else:
+        node[change] = {
+            "upper": 50,
+            "lower": 150,
+            "access": "read",
+            "backend": "hysys",
+            "unit": "K",
+            "paths": [r"\Data\Streams\{stream}\Different\TEMP"],
+        }[change]
+    changed_path = tmp_path / "registry.json"
+    changed_path.write_text(json.dumps(data), encoding="utf-8")
+    changed_registry = NodeRegistry(changed_path)
+    backend = Mock(spec=MockBackend)
+    result = evaluate(backend, changed_registry, original, plan=plan)
+    assert not result.ok and not result.communication_ok
+    assert "plan does not match registry" in result.diagnostics["exception"]
+    assert result.diagnostics["state_trace"] == ["received", "failed"]
+    assert backend.mock_calls == []
+
+
+@pytest.mark.parametrize("restriction", ["upper", "access"])
+def test_changed_allowlist_cannot_be_bypassed_by_reusing_a_compiled_plan(
+    tmp_path: Path, restriction: str
+) -> None:
+    original = request()
+    plan = EvaluationPlanCompiler.compile(NodeRegistry(REGISTRY), original)
+    data = json.loads(REGISTRY.read_text(encoding="utf-8"))
+    data["nodes"]["stream.input.temperature"][restriction] = (
+        50 if restriction == "upper" else "read"
+    )
+    changed_path = tmp_path / "restricted.json"
+    changed_path.write_text(json.dumps(data), encoding="utf-8")
+    restricted = NodeRegistry(changed_path)
+    backend = MockBackend()
+    backend.open(MODEL)
+    try:
+        direct = evaluate(backend, restricted, original)
+        reused = evaluate(backend, restricted, original, plan=plan)
+    finally:
+        backend.close()
+    assert not direct.ok
+    assert not reused.ok
+    assert not reused.communication_ok
+    assert reused.diagnostics["state_trace"] == ["received", "failed"]
+
+
+def test_plan_can_be_reused_with_identical_registry_bytes_at_another_path(tmp_path: Path) -> None:
+    original = request()
+    plan = EvaluationPlanCompiler.compile(NodeRegistry(REGISTRY), original)
+    copied_path = tmp_path / "copied-registry.json"
+    copied_path.write_bytes(REGISTRY.read_bytes())
+    copied_registry = NodeRegistry(copied_path)
+    relocated = replace(original, registry_path=str(copied_path))
+    backend = MockBackend()
+    backend.open(MODEL)
+    try:
+        result = evaluate(backend, copied_registry, relocated, plan=plan)
+    finally:
+        backend.close()
+    assert result.ok
+    assert result.values == {"stream.input.temperature:stream=FEED": 100.0}

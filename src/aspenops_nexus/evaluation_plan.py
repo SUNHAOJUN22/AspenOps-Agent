@@ -104,6 +104,7 @@ class EvaluationPlan:
     constraints: tuple[CompiledConstraint, ...]
     balances: tuple[CompiledBalance, ...]
     physical_identity: dict[str, Any]
+    registry_sha256: str
     estimated_io: IOEstimate
 
 
@@ -244,5 +245,6 @@ class EvaluationPlanCompiler:
             constraints=tuple(constraints),
             balances=tuple(balances),
             physical_identity=request.physical_identity(),
+            registry_sha256=registry.sha256,
             estimated_io=estimate,
         )
