@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+import weakref
 from collections import Counter, OrderedDict
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
@@ -50,6 +51,9 @@ class ResultCache:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._memory: OrderedDict[str, str] = OrderedDict()
+        self._reader: sqlite3.Connection | None = None
+        self._reader_finalizer: weakref.finalize[[], ResultCache] | None = None
+        self._reader_version: int | None = None
         self._pending_hits: Counter[str] = Counter()
         self._pending_hit_total = 0
         with closing(self._connect()) as connection, connection:
@@ -78,6 +82,19 @@ class ResultCache:
         self._memory.move_to_end(key)
         while len(self._memory) > _MEMORY_MAX_ENTRIES:
             self._memory.popitem(last=False)
+
+    def _read_connection(self) -> sqlite3.Connection:
+        # data_version is meaningful only on the same connection across reads.
+        # All access is serialized by _lock, including calls from other threads.
+        if self._reader is None:
+            self._reader = sqlite3.connect(self.path, timeout=30, check_same_thread=False)
+            self._reader_finalizer = weakref.finalize(self, self._reader.close)
+            self._reader_version = None
+        version = int(self._reader.execute("PRAGMA data_version").fetchone()[0])
+        if version != self._reader_version:
+            self._memory.clear()
+            self._reader_version = version
+        return self._reader
 
     def _flush_hits(self, connection: sqlite3.Connection) -> None:
         if not self._pending_hits:
@@ -130,6 +147,7 @@ class ResultCache:
         unique_keys = list(counts)
         encoded: dict[str, str] = {}
         with self._lock:
+            connection = self._read_connection()
             missing: list[str] = []
             for key in unique_keys:
                 memory_payload = self._memory.get(key)
@@ -139,19 +157,18 @@ class ResultCache:
                     self._memory.move_to_end(key)
                     encoded[key] = memory_payload
             if missing:
-                with closing(self._connect()) as connection:
-                    for batch in _chunks(missing):
-                        placeholders = ",".join("?" for _ in batch)
-                        rows = connection.execute(
-                            "SELECT cache_key, payload FROM result_cache "
-                            f"WHERE cache_key IN ({placeholders})",
-                            batch,
-                        ).fetchall()
-                        for row in rows:
-                            key = str(row[0])
-                            payload = str(row[1])
-                            encoded[key] = payload
-                            self._remember(key, payload)
+                for batch in _chunks(missing):
+                    placeholders = ",".join("?" for _ in batch)
+                    rows = connection.execute(
+                        "SELECT cache_key, payload FROM result_cache "
+                        f"WHERE cache_key IN ({placeholders})",
+                        batch,
+                    ).fetchall()
+                    for row in rows:
+                        key = str(row[0])
+                        payload = str(row[1])
+                        encoded[key] = payload
+                        self._remember(key, payload)
 
             decoded: dict[str, dict[str, Any]] = {}
             corrupt: list[str] = []
@@ -204,12 +221,18 @@ class ResultCache:
         self.put_many({key: payload})
 
     def close(self) -> None:
-        """Persist pending hit accounting; cache connections remain operation-scoped."""
+        """Persist hit accounting and close the reader; a later read reopens it."""
         with self._lock:
-            if not self._pending_hits:
-                return
-            with self._write_transaction():
-                pass
+            try:
+                if self._pending_hits:
+                    with self._write_transaction():
+                        pass
+            finally:
+                if self._reader_finalizer is not None:
+                    self._reader_finalizer()
+                    self._reader_finalizer = None
+                    self._reader = None
+                    self._reader_version = None
 
     def stats(self) -> dict[str, int]:
         with self._lock, self._write_transaction() as connection:
