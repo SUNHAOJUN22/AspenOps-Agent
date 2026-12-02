@@ -8,6 +8,7 @@ import platform
 import pstats
 import tempfile
 import tracemalloc
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -124,6 +125,9 @@ def pool_counts(directory: Path) -> dict[str, Any]:
         active_pool.cache_key = original_cache_key  # type: ignore[method-assign]
         pool_module.evaluate_on_worker = original_evaluate
         EvaluationResult.to_dict = original_to_dict
+        # These handles are instrumentation fixtures, not owned worker processes.
+        active_pool._handles.clear()
+        active_pool.close()
 
     results[1].diagnostics["nested"]["value"] = 99
     isolated = (
@@ -144,54 +148,56 @@ def pool_counts(directory: Path) -> dict[str, Any]:
 
 
 def cache_counts(directory: Path) -> dict[str, Any]:
-    cache = ResultCache(directory / "result-cache.sqlite3")
-    payloads = {f"key-{index}": {"index": index} for index in range(1024)}
-    cache.put_many(payloads)
-    loaded = cache.get_many(list(payloads))
-    stats = cache.stats()
-    return {
-        "requested_keys": len(payloads),
-        "loaded_keys": len(loaded),
-        "pending_hit_total_after_threshold": cache._pending_hit_total,
-        "persistent_hits": stats["hits"],
-    }
+    with closing(ResultCache(directory / "result-cache.sqlite3")) as cache:
+        payloads = {f"key-{index}": {"index": index} for index in range(1024)}
+        cache.put_many(payloads)
+        loaded = cache.get_many(list(payloads))
+        stats = cache.stats()
+        return {
+            "requested_keys": len(payloads),
+            "loaded_keys": len(loaded),
+            "pending_hit_total_after_threshold": cache._pending_hit_total,
+            "persistent_hits": stats["hits"],
+        }
 
 
 def memory_cache_counts(directory: Path) -> dict[str, Any]:
-    cache = ResultCache(directory / "memory-result-cache.sqlite3")
-    cache.put("hot", {"value": {"nested": 1}})
-    decode_calls = 0
-    connection_calls = 0
-    original_loads = cache_module.json.loads
-    original_connect = cache._connect
+    with closing(ResultCache(directory / "memory-result-cache.sqlite3")) as cache:
+        cache.put("hot", {"value": {"nested": 1}})
+        # Establish the warm entry and its coherence observer before measurement.
+        cache.get("hot")
+        decode_calls = 0
+        connection_calls = 0
+        original_loads = cache_module.json.loads
+        original_connect = cache_module.sqlite3.connect
 
-    def counted_loads(value: str, *args: Any, **kwargs: Any) -> Any:
-        nonlocal decode_calls
-        decode_calls += 1
-        return original_loads(value, *args, **kwargs)
+        def counted_loads(value: str, *args: Any, **kwargs: Any) -> Any:
+            nonlocal decode_calls
+            decode_calls += 1
+            return original_loads(value, *args, **kwargs)
 
-    def counted_connect() -> Any:
-        nonlocal connection_calls
-        connection_calls += 1
-        return original_connect()
+        def counted_connect(*args: Any, **kwargs: Any) -> Any:
+            nonlocal connection_calls
+            connection_calls += 1
+            return original_connect(*args, **kwargs)
 
-    cache_module.json.loads = counted_loads
-    cache._connect = counted_connect  # type: ignore[method-assign]
-    try:
-        first = cache.get_many(["hot", "hot"])
-        first["hot"]["value"]["nested"] = 99
-        second = cache.get("hot")
-    finally:
-        cache_module.json.loads = original_loads
-        cache._connect = original_connect  # type: ignore[method-assign]
+        cache_module.json.loads = counted_loads
+        cache_module.sqlite3.connect = counted_connect
+        try:
+            first = cache.get_many(["hot", "hot"])
+            first["hot"]["value"]["nested"] = 99
+            second = cache.get("hot")
+        finally:
+            cache_module.json.loads = original_loads
+            cache_module.sqlite3.connect = original_connect
 
-    return {
-        "requested_hits": 3,
-        "json_decode_calls": decode_calls,
-        "sqlite_connection_calls": connection_calls,
-        "deep_result_isolation": second == {"value": {"nested": 1}},
-        "strategy": "compact_json_snapshot",
-    }
+        return {
+            "requested_hits": 3,
+            "json_decode_calls": decode_calls,
+            "sqlite_connection_calls": connection_calls,
+            "deep_result_isolation": second == {"value": {"nested": 1}},
+            "strategy": "compact_json_snapshot",
+        }
 
 
 def pareto_counts() -> dict[str, Any]:
