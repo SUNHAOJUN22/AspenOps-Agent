@@ -90,8 +90,9 @@ class PoolManager:
         return sum(record.workers for record in self._records.values())
 
     def _close_record(self, lookup_key: LookupKey) -> None:
-        record = self._records.pop(lookup_key)
+        record = self._records[lookup_key]
         record.pool.close()
+        self._records.pop(lookup_key)
         self._evicted_pools += 1
 
     def _evict_expired(self, now: float) -> None:
@@ -333,11 +334,10 @@ class PoolManager:
             )
         assert record is not None
 
-        record.execution_lock.acquire()
         try:
-            yield record.pool
+            with record.execution_lock:
+                yield record.pool
         finally:
-            record.execution_lock.release()
             with self._condition:
                 record.leases -= 1
                 record.last_used_monotonic = time.monotonic()
