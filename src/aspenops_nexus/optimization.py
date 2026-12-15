@@ -11,16 +11,18 @@ from fractions import Fraction
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypeAlias, cast
 
-from .batch import run_batch_document
+from .batch import _prepare_batch_document, run_batch_document, validate_request_size
 from .config import Settings
+from .models import parse_identifiers
 from .optimizer import (
     Candidate,
     DifferentialEvolutionResult,
     ParetoPoint,
+    complete_generations,
     differential_evolution_batch,
     pareto_front,
 )
-from .policy import PolicyError
+from .policy import PolicyError, assert_no_output_aliases
 from .units import UnitError, convert
 from .units import dimension as unit_dimension
 
@@ -204,8 +206,7 @@ class VariableSpec:
             raise ValueError(f"Unsupported optimization variable kind: {kind_text}")
         kind = cast(VariableKind, kind_text)
 
-        identifiers_raw = _optional_object_map(data.get("identifiers", {}))
-        identifiers = {name: str(value) for name, value in identifiers_raw.items()}
+        identifiers = parse_identifiers(data.get("identifiers", {}), "variable identifiers")
         unit_value = data.get("unit")
         unit = None if unit_value is None else _text(unit_value, label="variable unit")
         name = _text(data.get("name", key), label="variable name").strip()
@@ -296,8 +297,7 @@ class ObjectiveSpec:
             output_key = _text(output_value, label="objective output_key").strip()
         else:
             key = _text(_required(data, "key"), label="objective key").strip()
-            identifiers_raw = _optional_object_map(data.get("identifiers", {}))
-            identifiers = {name: str(value) for name, value in identifiers_raw.items()}
+            identifiers = parse_identifiers(data.get("identifiers", {}), "objective identifiers")
             output_key = _output_key(key, identifiers)
         if not output_key:
             raise ValueError("objective output_key must not be empty")
@@ -379,6 +379,9 @@ class OptimizationBudget:
 
     @classmethod
     def from_mapping(cls, data: Mapping[str, object]) -> OptimizationBudget:
+        unknown = set(data).difference(cls.__dataclass_fields__)
+        if unknown:
+            raise ValueError("Unknown optimization budget fields: " + ", ".join(sorted(unknown)))
         population_size = _integer(data.get("population_size", 20), label="population_size")
         generations = _integer(data.get("generations", 40), label="generations")
         default_evaluations = population_size * (generations + 1)
@@ -472,7 +475,7 @@ class OptimizationProblem:
         if reset_mode == "warm_start" or base_request.get("reinitialize") is False:
             raise ValueError("Optimization requires reset_mode='reinitialize'")
         budget = OptimizationBudget.from_mapping(
-            _optional_object_map(optimization.get("budget", {}))
+            _object_map(optimization.get("budget", {}), label="optimization budget")
         )
         checkpoint_value = optimization.get("checkpoint_path")
         checkpoint_path = (
@@ -499,6 +502,11 @@ class OptimizationProblem:
                 f"Optimization defines {len(self.objectives)} objectives; limit is "
                 f"{settings.max_optimization_objectives}"
             )
+        if self.budget.population_size > settings.max_batch_points:
+            raise ValueError(
+                f"Optimization batch contains {self.budget.population_size} points; "
+                f"limit is {settings.max_batch_points}"
+            )
         if self.budget.max_evaluations > settings.max_optimization_evaluations:
             raise ValueError(
                 f"Optimization evaluation budget {self.budget.max_evaluations} exceeds "
@@ -515,13 +523,17 @@ class OptimizationProblem:
             else candidate.expanduser().resolve()
         )
         roots = (settings.state_dir.expanduser().resolve(), *settings.allowed_roots)
-        for root in roots:
-            try:
-                resolved.relative_to(root.expanduser().resolve())
-                return resolved
-            except ValueError:
-                continue
-        raise PolicyError(f"Optimization checkpoint path is outside allowed roots: {resolved}")
+        if not any(resolved.is_relative_to(root.expanduser().resolve()) for root in roots):
+            raise PolicyError(f"Optimization checkpoint path is outside allowed roots: {resolved}")
+        if resolved.is_dir():
+            raise PolicyError("Optimization checkpoint must be a file path")
+        databases = tuple(
+            settings.state_dir / f"{name}.sqlite3{suffix}"
+            for name in ("cache", "jobs")
+            for suffix in ("", "-shm", "-wal", "-journal")
+        )
+        assert_no_output_aliases((resolved,), self.base_request, additional_inputs=databases)
+        return resolved
 
     def bounds(self) -> tuple[tuple[float, float], ...]:
         return tuple(variable.bound() for variable in self.variables)
@@ -541,6 +553,84 @@ class OptimizationProblem:
             variable.name: variable.decode(value)
             for variable, value in zip(self.variables, vector, strict=True)
         }
+
+
+def dry_run_optimization_document(
+    document: dict[str, Any],
+    settings: Settings,
+    *,
+    protected_paths: tuple[Path, ...] = (),
+) -> dict[str, Any]:
+    """Validate the whole search domain without creating workers or Cartesian products."""
+    size = validate_request_size(document, settings)
+    problem = OptimizationProblem.from_document(document)
+    problem.validate_limits(settings)
+    checkpoint = problem.checkpoint_for(settings)
+    if checkpoint is not None:
+        assert_no_output_aliases((checkpoint,), {}, additional_inputs=protected_paths)
+
+    # A single compiled point checks policy, duplicate writes, reads, unit conversion,
+    # constraints and balances. Its per-point I/O cost is constant across the search.
+    writes = [variable.write(variable.bound()[0]) for variable in problem.variables]
+    sample = {**problem.base_request, "points": [{"writes": writes}]}
+    prepared = _prepare_batch_document(sample, settings)
+    registry = prepared.registry
+    for variable in problem.variables:
+        node = registry.resolve(variable.key, variable.identifiers)
+        if node.integer and variable.kind == "continuous":
+            raise ValueError(f"{variable.key} requires an integer or discrete search domain")
+        if variable.choices:
+            for value in variable.choices[1:]:
+                registry.validate_write(node, value, variable.unit)
+        else:
+            lower, upper = variable.bound()
+            if not math.isfinite(upper - lower):
+                raise ValueError(f"{variable.key} requires a finite search width")
+            registry.validate_write(node, variable.decode(upper), variable.unit)
+            if node.integer:
+                registry.validate_write(node, variable.decode(lower + 1), variable.unit)
+
+    outputs = {
+        _output_key(read.key, read.identifiers): read.unit
+        or registry.resolve(read.key, read.identifiers).native_unit
+        for read in prepared.requests[0].reads
+    }
+    for objective in problem.objectives:
+        key = objective.output_key
+        if key not in outputs:
+            raise ValueError(f"Optimization objective {key} must be declared in reads")
+        if objective.normalized and unit_dimension(outputs[key]) != objective.dimension:
+            raise ValueError(f"Optimization objective {key} has incompatible read and target units")
+
+    budget = problem.budget
+    population = budget.population_size
+    generations = complete_generations(population, budget.generations, budget.max_evaluations)
+    evaluations = population * (generations + 1)
+    operations = prepared.semantic_operations * population
+    if operations > settings.max_semantic_operations:
+        raise ValueError(
+            f"Optimization batch requests {operations} semantic operations; "
+            f"limit is {settings.max_semantic_operations}"
+        )
+    report = prepared.dry_run_report()
+    for field in (
+        "writes",
+        "reads",
+        "declared_reads",
+        "unique_read_nodes",
+        "avoided_duplicate_reads",
+        "semantic_operations",
+    ):
+        report[field] *= evaluations
+    report.update(
+        request_bytes=size,
+        evaluations=evaluations,
+        generations=generations,
+        population_size=population,
+        operations_per_batch=operations,
+        checkpoint_path=None if checkpoint is None else str(checkpoint),
+    )
+    return report
 
 
 @dataclass(frozen=True, slots=True)
@@ -736,6 +826,7 @@ def run_optimization_document(
     pool_observer: Callable[[CasePool | None], None] | None = None,
 ) -> dict[str, Any]:
     normalized_document: ObjectMap = {str(key): value for key, value in document.items()}
+    validate_request_size(document, settings)
     problem = OptimizationProblem.from_document(normalized_document)
     problem.validate_limits(settings)
     evaluator = _Evaluator(problem, settings, pool_manager, cancel_check, pool_observer)
@@ -760,28 +851,15 @@ def run_optimization_document(
         run = None
         status = "cancelled"
 
-    pareto_points = pareto_front(
-        [
-            ParetoPoint(point.x, point.minimized_objectives, point.violation)
-            for point in evaluator.trace
-        ]
-    )
-
-    def matching_trace(point: ParetoPoint) -> OptimizationTracePoint:
-        matches = [
-            item
-            for item in evaluator.trace
-            if item.x == point.x
-            and item.minimized_objectives == point.objectives
-            and item.violation == point.violation
-        ]
-        if not matches:
-            raise RuntimeError("Pareto point has no exact optimization trace record")
-        return matches[-1]
-
+    # Stable dictionary order preserves the first occurrence on the front while
+    # retaining the final matching observation for reports, even for duplicate vectors.
+    observations = {
+        ParetoPoint(trace.x, trace.minimized_objectives, trace.violation): trace
+        for trace in evaluator.trace
+    }
     pareto = []
-    for point in pareto_points:
-        trace = matching_trace(point)
+    for point in pareto_front(tuple(observations)):
+        trace = observations[point]
         pareto.append(
             {
                 "x": list(point.x),
@@ -789,22 +867,27 @@ def run_optimization_document(
                 "objectives": list(trace.objectives),
                 "scalarized_objectives": list(trace.scalarized_objectives),
                 "violation": point.violation,
+                "feasible": point.feasible,
+                "request_hash": trace.request_hash,
             }
         )
 
     best: dict[str, object] | None = None
     if run is not None:
-        matching = [point for point in evaluator.trace if point.x == run.best.x]
-        if not matching:
-            raise RuntimeError("Optimization best candidate has no trace record")
-        best_trace = min(
-            matching,
-            key=lambda point: (
-                point.violation > 0,
-                point.violation,
-                point.scalar_objective,
+        # An infeasible trial may replace an equally infeasible target regardless
+        # of scalar score. Match the actual selected score as well as the vector.
+        best_trace = next(
+            (
+                trace
+                for trace in reversed(evaluator.trace)
+                if trace.x == run.best.x
+                and trace.scalar_objective == run.best.objective
+                and trace.violation == run.best.violation
             ),
+            None,
         )
+        if best_trace is None:
+            raise RuntimeError("Optimization best candidate has no trace record")
         best = {
             "x": list(run.best.x),
             "decoded": best_trace.decoded,
@@ -813,6 +896,7 @@ def run_optimization_document(
             "scalar_objective": run.best.objective,
             "violation": run.best.violation,
             "feasible": run.best.feasible,
+            "request_hash": best_trace.request_hash,
         }
 
     backend = problem.base_request.get("backend", settings.backend)
@@ -824,6 +908,7 @@ def run_optimization_document(
         "status": status,
         "backend": backend,
         "evaluations": len(evaluator.trace),
+        "feasible_evaluations": sum(trace.ok for trace in evaluator.trace),
         "generations": 0 if run is None else run.generations,
         "best": best,
         "pareto": pareto,

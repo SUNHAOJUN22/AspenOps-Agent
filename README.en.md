@@ -180,13 +180,23 @@ uv run aspenops cancel "$JOB_ID" --grace-s 2
 
 In PowerShell, use `ConvertFrom-Json` and read `.job_id`. Leases, heartbeats and fencing protect job ownership. Recoverable failures enter `retry_wait`; exhausted attempts enter `dead_letter`. Submission alone does not mean that a scheduler is executing the job. [Agent usage](docs/agent-usage.md)
 
+Preview the evaluation count and per-batch I/O cost before starting the CLI example.
+
 ```bash
-uv run aspenops mcp
+uv run aspenops dry-run examples/optimization-request.example.json
 uv run aspenops optimize examples/optimization-request.example.json \
   --output var/optimization-result.json
 ```
 
-MCP uses local stdio with the `agent` extra and `mcp>=1.30.0,<2`; its lifespan manages the same scheduler/PoolManager. Optimization tools are `submit_optimization`, `optimization_status`, `optimization_result` and `cancel_optimization`. Results retain trace, candidates, the feasible Pareto set and budget. Checkpoints are atomic review snapshots, not a promise of automatic DE-state restoration from arbitrary points. [MCP implementation](src/aspenops_nexus/mcp_server.py)
+The initial population of four and one trial generation require eight candidate evaluations and 64 semantic operations. Results include a feasible count, budget and request hashes. If `feasible_evaluations=0`, use `best` and the Pareto archive for diagnostics only. Checkpoints record each completed generation for review.
+
+For MCP, install the `agent` extra (`mcp>=1.30.0,<2`) and start the local stdio server in a separate terminal. The service uses the same scheduler and PoolManager as the CLI.
+
+```bash
+uv run aspenops mcp
+```
+
+Available tools include `submit_optimization`, `optimization_status`, `optimization_result` and `cancel_optimization`. [MCP implementation](src/aspenops_nexus/mcp_server.py)
 
 The [historical MCP lifecycle diagram](docs/assets/readme/mcp-runtime-lifecycle.svg) remains available for implementation traceability; the current AI schematics appear above.
 

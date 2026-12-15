@@ -26,12 +26,32 @@ class _PreparedBatch:
     requests: tuple[EvaluationRequest, ...]
     requested_workers: int
     effective_workers: int
+    effective_worker_cap: int
     request_bytes: int
-    registry_sha256: str
+    registry: NodeRegistry
     writes: int
     declared_reads: int
     unique_read_nodes: int
     semantic_operations: int
+
+    def dry_run_report(self) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "model_path": str(self.model_path),
+            "registry_path": str(self.registry_path),
+            "registry_sha256": self.registry.sha256,
+            "request_bytes": self.request_bytes,
+            "evaluations": len(self.requests),
+            "writes": self.writes,
+            "reads": len(self.requests[0].reads) * len(self.requests),
+            "declared_reads": self.declared_reads,
+            "unique_read_nodes": self.unique_read_nodes,
+            "avoided_duplicate_reads": self.declared_reads - self.unique_read_nodes,
+            "semantic_operations": self.semantic_operations,
+            "requested_workers": self.requested_workers,
+            "effective_workers": self.effective_workers,
+            "effective_worker_cap": self.effective_worker_cap,
+        }
 
 
 def _object(value: Any, label: str) -> dict[str, Any]:
@@ -58,7 +78,7 @@ def _positive_int(value: Any, label: str) -> int:
     return value
 
 
-def _request_size_bytes(data: dict[str, Any]) -> int:
+def validate_request_size(data: dict[str, Any], settings: Settings) -> int:
     try:
         encoded = json.dumps(
             data,
@@ -69,7 +89,10 @@ def _request_size_bytes(data: dict[str, Any]) -> int:
         ).encode("utf-8")
     except (TypeError, ValueError) as exc:
         raise ValueError("Batch request must contain finite JSON-compatible values") from exc
-    return len(encoded)
+    size = len(encoded)
+    if size > settings.max_request_bytes:
+        raise ValueError(f"Batch request is {size} bytes; limit is {settings.max_request_bytes}")
+    return size
 
 
 def expand_batch_document(
@@ -173,11 +196,11 @@ def _validate_real_backend_policy(backend_name: str, settings: Settings) -> None
 
 def _prepare_batch_document(data: dict[str, Any], settings: Settings) -> _PreparedBatch:
     root = _object(data, "Batch request")
-    request_bytes = _request_size_bytes(root)
-    if request_bytes > settings.max_request_bytes:
+    if "optimization" in root:
         raise ValueError(
-            f"Batch request is {request_bytes} bytes; limit is {settings.max_request_bytes}"
+            "Use the optimization API or submit_optimization for optimization requests"
         )
+    request_bytes = validate_request_size(root, settings)
 
     raw_points = _array(root.get("points", [{}]), "points")
     if len(raw_points) > settings.max_batch_points:
@@ -232,8 +255,9 @@ def _prepare_batch_document(data: dict[str, Any], settings: Settings) -> _Prepar
         requests=tuple(requests),
         requested_workers=requested_workers,
         effective_workers=min(requested_workers, settings.effective_workers),
+        effective_worker_cap=settings.effective_workers,
         request_bytes=request_bytes,
-        registry_sha256=registry.sha256,
+        registry=registry,
         writes=writes,
         declared_reads=declared_reads,
         unique_read_nodes=unique_reads,
@@ -243,23 +267,7 @@ def _prepare_batch_document(data: dict[str, Any], settings: Settings) -> _Prepar
 
 def dry_run_document(data: dict[str, Any], settings: Settings) -> dict[str, Any]:
     prepared = _prepare_batch_document(data, settings)
-    return {
-        "ok": True,
-        "model_path": str(prepared.model_path),
-        "registry_path": str(prepared.registry_path),
-        "registry_sha256": prepared.registry_sha256,
-        "request_bytes": prepared.request_bytes,
-        "evaluations": len(prepared.requests),
-        "writes": prepared.writes,
-        "reads": len(prepared.requests[0].reads) * len(prepared.requests),
-        "declared_reads": prepared.declared_reads,
-        "unique_read_nodes": prepared.unique_read_nodes,
-        "avoided_duplicate_reads": prepared.declared_reads - prepared.unique_read_nodes,
-        "semantic_operations": prepared.semantic_operations,
-        "requested_workers": prepared.requested_workers,
-        "effective_workers": prepared.effective_workers,
-        "effective_worker_cap": settings.effective_workers,
-    }
+    return prepared.dry_run_report()
 
 
 def _run_on_pool(

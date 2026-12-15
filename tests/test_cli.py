@@ -69,27 +69,20 @@ def test_validate_scheduled_request_covers_batch_and_optimization(
     assert dry_runs[-1] == (batch_request, settings)
 
     validated: list[Any] = []
-
-    class FakeProblem:
-        def validate_limits(self, active: Any) -> None:
-            validated.append(active)
-
     monkeypatch.setattr(
-        cli.OptimizationProblem,
-        "from_document",
-        classmethod(lambda cls, request: FakeProblem()),
+        cli,
+        "dry_run_optimization_document",
+        lambda request, active, **kwargs: validated.append((request, active, kwargs)),
     )
     optimization_request = {
         "backend": "mock",
         "model_path": "case.json",
         "optimization": {"variables": []},
     }
-    cli._validate_scheduled_request(optimization_request, settings)
-    assert validated == [settings]
-    assert dry_runs[-1] == (
-        {"backend": "mock", "model_path": "case.json"},
-        settings,
-    )
+    source = tmp_path / "request.json"
+    cli._validate_scheduled_request(optimization_request, settings, source=source)
+    assert validated == [(optimization_request, settings, {"protected_paths": (source,)})]
+    assert dry_runs == [(batch_request, settings)]
 
 
 def test_demo_doctor_and_dry_run_commands(
@@ -189,7 +182,7 @@ def test_submit_job_scheduler_and_benchmark_commands(
     monkeypatch.setattr(
         cli,
         "_validate_scheduled_request",
-        lambda request, active: validated.append((request, active)),
+        lambda request, active, **kwargs: validated.append((request, active)),
     )
 
     records: dict[str, dict[str, Any]] = {}
@@ -306,6 +299,7 @@ def test_optimize_command_closes_pool_and_writes_result(
         return {"status": status, "best": 4.2}
 
     monkeypatch.setattr(cli, "PoolManager", FakePoolManager)
+    monkeypatch.setattr(cli, "dry_run_optimization_document", lambda *args, **kwargs: {})
     monkeypatch.setattr(cli, "run_optimization_document", optimize)
     monkeypatch.setattr(cli, "_json_print", lambda value: None)
     args = Namespace(request=str(request_path), output=str(output))

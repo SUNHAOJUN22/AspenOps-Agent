@@ -75,7 +75,7 @@ def _positive_number(value: Any, label: str) -> float:
     return number
 
 
-def _identifiers(value: Any, label: str) -> dict[str, str]:
+def parse_identifiers(value: Any, label: str) -> dict[str, str]:
     mapping = _object(value, label)
     identifiers: dict[str, str] = {}
     for raw_key, raw_value in mapping.items():
@@ -117,7 +117,7 @@ class VariableWrite:
             raise ValueError("write is missing value")
         return cls(
             key=_text(mapping["key"], "write key"),
-            identifiers=_identifiers(mapping.get("identifiers", {}), "write identifiers"),
+            identifiers=parse_identifiers(mapping.get("identifiers", {}), "write identifiers"),
             value=_scalar(mapping["value"], "write value"),
             unit=_optional_text(mapping.get("unit"), "write unit"),
         )
@@ -140,7 +140,7 @@ class VariableRead:
             raise ValueError("read required must be a boolean")
         return cls(
             key=_text(mapping["key"], "read key"),
-            identifiers=_identifiers(mapping.get("identifiers", {}), "read identifiers"),
+            identifiers=parse_identifiers(mapping.get("identifiers", {}), "read identifiers"),
             unit=_optional_text(mapping.get("unit"), "read unit"),
             required=required,
         )
@@ -174,7 +174,7 @@ class ConstraintSpec:
             raise ValueError("constraint name must be a string")
         return cls(
             key=_text(mapping["key"], "constraint key"),
-            identifiers=_identifiers(
+            identifiers=parse_identifiers(
                 mapping.get("identifiers", {}),
                 "constraint identifiers",
             ),
@@ -200,7 +200,7 @@ class BalanceTerm:
             raise ValueError("balance term is missing key")
         return cls(
             key=_text(mapping["key"], "balance term key"),
-            identifiers=_identifiers(
+            identifiers=parse_identifiers(
                 mapping.get("identifiers", {}),
                 "balance term identifiers",
             ),

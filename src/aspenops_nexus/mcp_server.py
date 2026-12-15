@@ -14,6 +14,7 @@ from .config import Settings
 from .doctor import diagnose
 from .durable_request import pin_durable_request_paths
 from .job_queries import list_recent_job_records
+from .optimization import dry_run_optimization_document
 from .policy import Policy
 from .provenance import verify_run_bundle
 from .registry import NodeRegistry
@@ -151,6 +152,8 @@ class AspenOpsTools:
 
     def dry_run_request(self, request: dict[str, Any]) -> dict[str, Any]:
         """Validate paths, policy, semantic keys, identifiers, units, bounds and worker caps."""
+        if "optimization" in request:
+            return dry_run_optimization_document(request, self.settings)
         return dry_run_document(request, self.settings)
 
     def run_batch_sync(self, request: dict[str, Any]) -> dict[str, Any]:

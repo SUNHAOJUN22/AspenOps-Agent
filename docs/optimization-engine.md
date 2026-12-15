@@ -23,6 +23,25 @@ Categorical and ordinal variables are encoded as bounded indexes and decoded
 before semantic writes are generated. Integer variables are rounded within
 their declared bounds.
 
+## Preview an optimization
+
+Run `aspenops dry-run examples/optimization-request.example.json` before
+starting a search. The CLI, MCP `dry_run_request` and scheduler validate the
+semantic writes, both numeric bounds, all discrete choices and the objective
+read units. A misspelled budget field is rejected. Each objective must appear
+in `reads`. The preflight checks these conditions without opening a simulator.
+
+The example has a population of four and one trial generation. The initial
+population and the trial generation together account for eight evaluations.
+Each point uses five writes, two output reads and a constraint read. The report
+therefore lists 32 operations per batch and 64 overall. Worker caps and cache
+hits can change actual simulator activity. An evaluation budget that cannot
+cover a full additional generation leaves the remaining allowance unused.
+
+For Python callers, run `dry_run_optimization_document(document, settings)`
+before `run_optimization_document(document, settings)`. The low-level evaluator
+assigns a finite infeasibility penalty if an output is unavailable at runtime.
+
 ## Batch differential evolution
 
 The implemented search is bounded `DE/rand/1/bin` with Deb-style feasibility
@@ -81,6 +100,11 @@ dominance filtering. These paths preserve input ordering and duplicate-removal
 semantics while avoiding unnecessary pairwise work in the common one- and
 two-objective cases.
 
+Check `feasible_evaluations` and each candidate's `feasible` flag before
+using a result. If every point fails, the archive contains the least-violating
+candidates for diagnosis. Both `best` and the Pareto entries include
+`request_hash` for tracing the selected observations to evaluation records.
+
 The scalar weighted score guides the current DE search; it is not presented as
 a universal replacement for Pareto decision analysis.
 
@@ -88,8 +112,10 @@ a universal replacement for Pareto decision analysis.
 
 An optional checkpoint is written atomically after the initial population and
 each completed generation. It contains generation number, evaluation count and
-population state. Checkpoint persistence does not imply that a proprietary
-simulator call itself is replay-free.
+population state. Relative paths are resolved against the state directory and
+pinned when the request is queued. Choose a file distinct from the source
+model, registry, CLI request, result file and runtime databases. A simulator
+call may need to be repeated after an interruption.
 
 ## Interfaces
 

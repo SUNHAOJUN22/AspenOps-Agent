@@ -180,13 +180,23 @@ uv run aspenops cancel "$JOB_ID" --grace-s 2
 
 PowerShell 使用 `ConvertFrom-Json` 后读取 `.job_id`。任务经过租约、心跳和 fencing 保护；可恢复失败进入 `retry_wait`，耗尽尝试进入 `dead_letter`。提交成功不表示已有服务执行。[Agent 使用指南](docs/agent-usage.md)
 
+用命令行运行优化示例时，先检查候选评估总数和每批读写开销。
+
 ```bash
-uv run aspenops mcp
+uv run aspenops dry-run examples/optimization-request.example.json
 uv run aspenops optimize examples/optimization-request.example.json \
   --output var/optimization-result.json
 ```
 
-MCP 为本地 stdio，安装 `agent` extra 后使用 `mcp>=1.30.0,<2`；服务 lifespan 管理同一 scheduler/PoolManager。优化工具为 `submit_optimization`、`optimization_status`、`optimization_result`、`cancel_optimization`。输出保留 trace、候选、可行 Pareto 集与预算；checkpoint 是原子复查快照，不宣称任意点自动恢复 DE 状态。[MCP 实现](src/aspenops_nexus/mcp_server.py)
+示例种群包含 4 个候选。初始种群和第 1 代合计评估 8 个候选，执行 64 次语义读写。结果给出可行候选数、预算和候选对应的请求哈希。若 `feasible_evaluations=0`，则 `best` 与 Pareto 集仅供诊断。检查点记录每代结束时的种群，便于复查。
+
+通过 MCP 运行时，安装 `agent` extra（`mcp>=1.30.0,<2`），在独立终端启动本地 stdio 服务。服务与命令行共用调度器和 PoolManager。
+
+```bash
+uv run aspenops mcp
+```
+
+可用的优化工具包括 `submit_optimization`、`optimization_status`、`optimization_result`、`cancel_optimization`。[MCP 实现](src/aspenops_nexus/mcp_server.py)
 
 [历史 MCP 生命周期图](docs/assets/readme/mcp-runtime-lifecycle.svg)保留用于实现追溯；当前 AI 示意图见上文。
 

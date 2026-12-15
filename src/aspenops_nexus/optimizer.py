@@ -193,6 +193,11 @@ def _validate_parameters(
     return normalized_bounds, mutation_value, crossover_value
 
 
+def complete_generations(population_size: int, generations: int, budget: int) -> int:
+    """Count full trial batches after the initial population for a validated budget."""
+    return min(generations, budget // population_size - 1)
+
+
 def differential_evolution_batch(
     evaluate_many: Callable[[Sequence[tuple[float, ...]]], Sequence[tuple[float, float]]],
     bounds: Sequence[tuple[float, float]],
@@ -216,7 +221,7 @@ def differential_evolution_batch(
     budget = population_size * (generations + 1) if max_evaluations is None else max_evaluations
     if budget < population_size:
         raise ValueError("max_evaluations must cover the initial population")
-    allowed_generations = min(generations, (budget - population_size) // population_size)
+    allowed_generations = complete_generations(population_size, generations, budget)
     rng = random.Random(seed)
     dimension_count = len(bounds_tuple)
 

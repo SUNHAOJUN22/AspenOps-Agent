@@ -27,7 +27,7 @@ from .licensed_certification import (
     load_licensed_plan,
     verify_licensed_certification_bundle,
 )
-from .optimization import OptimizationProblem, run_optimization_document
+from .optimization import dry_run_optimization_document, run_optimization_document
 from .policy import Policy, assert_no_output_aliases
 from .pool_manager import PoolManager
 from .provenance import verify_run_bundle, write_run_bundle
@@ -120,16 +120,14 @@ def _demo_request() -> dict[str, Any]:
     }
 
 
-def _validate_scheduled_request(request: dict[str, Any], settings: Settings) -> None:
+def _validate_scheduled_request(
+    request: dict[str, Any], settings: Settings, *, source: Path | None = None
+) -> dict[str, Any]:
     if "optimization" in request:
-        problem = OptimizationProblem.from_document(request)
-        problem.validate_limits(settings)
-        dry_run_document(
-            {key: value for key, value in request.items() if key != "optimization"},
-            settings,
+        return dry_run_optimization_document(
+            request, settings, protected_paths=() if source is None else (source,)
         )
-    else:
-        dry_run_document(request, settings)
+    return dry_run_document(request, settings)
 
 
 def command_demo(args: argparse.Namespace) -> int:
@@ -146,7 +144,11 @@ def command_doctor(args: argparse.Namespace) -> int:
 
 
 def command_dry_run(args: argparse.Namespace) -> int:
-    _json_print(dry_run_document(_load(args.request), Settings.from_env()))
+    _json_print(
+        _validate_scheduled_request(
+            _load(args.request), Settings.from_env(), source=Path(args.request)
+        )
+    )
     return 0
 
 
@@ -185,8 +187,9 @@ def command_submit(args: argparse.Namespace) -> int:
     request = pin_durable_request_paths(
         _load(args.request),
         submission_cwd=Path.cwd(),
+        state_dir=settings.state_dir,
     )
-    _validate_scheduled_request(request, settings)
+    _validate_scheduled_request(request, settings, source=Path(args.request))
     store = JobStore(settings.state_dir / "jobs.sqlite3")
     job_id = store.create(request, settings.job_max_attempts)
     _json_print(
@@ -269,6 +272,7 @@ def command_optimize(args: argparse.Namespace) -> int:
     )
     output = _controlled_path(output_target, settings)
     assert_no_output_aliases((output,), document, additional_inputs=(Path(args.request),))
+    dry_run_optimization_document(document, settings, protected_paths=(Path(args.request), output))
     with PoolManager(
         cache_path=settings.state_dir / "cache.sqlite3",
         license_slots=settings.license_slots,

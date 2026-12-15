@@ -12,8 +12,9 @@ from typing import Any
 
 from .batch import dry_run_document, run_batch_document
 from .config import Settings
+from .durable_request import pin_durable_request_paths
 from .hashing import canonical_hash
-from .optimization import OptimizationProblem, run_optimization_document
+from .optimization import dry_run_optimization_document, run_optimization_document
 from .pool import CasePool
 from .pool_manager import PoolManager
 from .provenance import write_run_bundle
@@ -801,12 +802,10 @@ class BackgroundScheduler:
 
     def submit(self, request: dict[str, Any]) -> str:
         if "optimization" in request:
-            problem = OptimizationProblem.from_document(request)
-            problem.validate_limits(self.settings)
-            dry_run_document(
-                {key: value for key, value in request.items() if key != "optimization"},
-                self.settings,
+            request = pin_durable_request_paths(
+                request, submission_cwd=Path.cwd(), state_dir=self.settings.state_dir
             )
+            dry_run_optimization_document(request, self.settings)
         else:
             dry_run_document(request, self.settings)
         self.start()

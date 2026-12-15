@@ -11,6 +11,7 @@ def pin_durable_request_paths(
     request: Mapping[str, Any],
     *,
     submission_cwd: Path,
+    state_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Return a request whose model identities survive a process/CWD boundary."""
 
@@ -26,6 +27,15 @@ def pin_durable_request_paths(
             candidate = base / candidate
         normalized[key] = str(candidate.resolve())
         paths_pinned = True
+
+    optimization = normalized.get("optimization")
+    if isinstance(optimization, dict) and state_dir is not None:
+        options = cast(dict[str, Any], optimization)
+        checkpoint = options.get("checkpoint_path")
+        if isinstance(checkpoint, str):
+            state_root = base / state_dir.expanduser()
+            resolved = (state_root / Path(checkpoint).expanduser()).resolve()
+            normalized["optimization"] = {**options, "checkpoint_path": str(resolved)}
 
     if paths_pinned:
         metadata_raw = normalized.get("metadata")
@@ -44,7 +54,12 @@ def pin_durable_request_paths(
 def durable_paths_pinned(request: Mapping[str, Any]) -> bool:
     """Return whether all required model identity paths are absolute strings."""
 
-    values = (request.get(key) for key in PATH_FIELDS)
+    values = [request.get(key) for key in PATH_FIELDS]
+    optimization = request.get("optimization")
+    if isinstance(optimization, dict):
+        checkpoint = cast(dict[str, Any], optimization).get("checkpoint_path")
+        if checkpoint is not None:
+            values.append(checkpoint)
     return all(isinstance(value, str) and Path(value).is_absolute() for value in values)
 
 

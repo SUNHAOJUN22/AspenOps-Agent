@@ -93,7 +93,7 @@ def test_submit_persists_pinned_paths_and_reports_identity(
     monkeypatch.setattr(
         cli,
         "_validate_scheduled_request",
-        lambda request, active: validated.append(request),
+        lambda request, active, **kwargs: validated.append(request),
     )
     monkeypatch.setattr(cli, "_json_print", printed.append)
 
@@ -141,7 +141,7 @@ def test_persisted_request_is_independent_of_scheduler_working_directory(
     )
 
     printed: list[dict[str, Any]] = []
-    monkeypatch.setattr(cli, "_validate_scheduled_request", lambda request, active: None)
+    monkeypatch.setattr(cli, "_validate_scheduled_request", lambda request, active, **kwargs: None)
     monkeypatch.setattr(cli, "_json_print", printed.append)
     monkeypatch.chdir(submitter)
     assert cli.command_submit(Namespace(request=str(request_path))) == 0
